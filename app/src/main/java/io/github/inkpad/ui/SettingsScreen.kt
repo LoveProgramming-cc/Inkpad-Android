@@ -163,11 +163,11 @@ fun SettingsScreen(app: AppModel, close: () -> Unit) {
                         }
                         SettingRow(tr("记录输入日志"), tr("记下笔和手指的每一个动作，用于排查书写问题")) { Switch(st["input_log"] == true) { set("input_log", it) } }
                         SettingRow(tr("下载日志"), onClick = {
-                            val f = app.inputLogFile()
-                            if (f.exists()) Exporter.save(app, f, "input.log", "text/plain") else app.show(tr("还没有日志"))
+                            val f = app.inputLogForSaving()
+                            if (f != null) Exporter.save(app, f, "input.log", "text/plain") else app.show(tr("还没有日志"))
                         }) { Icon("share") }
                         SettingRow(tr("清空日志"), onClick = {
-                            app.inputLogFile().delete()
+                            app.clearInputLog()
                             app.show(tr("已清空"))
                         }) { Icon("trash") }
                     }

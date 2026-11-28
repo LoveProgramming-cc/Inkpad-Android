@@ -72,6 +72,25 @@ const val PALM_SIZE = 0.98
  *  moves nothing for [BIG_TOUCH_HOLD_MS]: time enough for a hand to show itself as one. */
 const val BIG_TOUCH_SIZE = 0.6
 const val BIG_TOUCH_HOLD_MS = 120L
+/** A touch that comes down within [AFTER_PEN_MS] of the pen (writing, or just lifted from the
+ *  glass) is most likely the writing hand settling. On the vivo Pad such a palm reads like a
+ *  fingertip at first and drifts the page a few dp before the system calls it a palm and cancels
+ *  it, some 110 ms after it came down; the page then jumps back. Waiting before following such a
+ *  touch made every drag after writing feel stuck, so nothing waits: it must instead go
+ *  [AFTER_PEN_DEAD_DP] before the page follows it (then the page catches up at once), and is
+ *  judged strictly by its size the whole time it is down (see [AFTER_PEN_PALM_SIZE]). */
+const val AFTER_PEN_MS = 1500L
+const val AFTER_PEN_DEAD_DP = 20.0
+/** A touch soon after the pen that reads this big at any moment while it is down is the hand, not
+ *  a finger: it is set aside and what it did to the view undone. Fingers dragging the page right
+ *  after writing read 0.13–0.39 on the vivo Pad (mostly 0.32 or less); the writing hand 0.45–0.84,
+ *  mostly from its first sample. A touch that comes down while the window is not focused (the pen
+ *  may just have been at work in the app beside it, whose strokes are never seen here) is judged
+ *  the same way. Better a firm finger set aside now and then, and put down again, than a hand let
+ *  through: the line is drawn below the bigger fingers seen, not above them. */
+const val AFTER_PEN_PALM_SIZE = 0.34
+/** How long after the pen a touch is still judged by [AFTER_PEN_PALM_SIZE]. */
+const val AFTER_PEN_SUSPECT_MS = 3000L
 /** How far the fingers must have gone, all told, for letting go to throw the page on. */
 const val FLICK_TRAVEL_DP = 40.0
 /** The fastest a flick throws the page (dp per second). */
@@ -402,6 +421,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
     // -- layout and scrolling ---------------------------------------------------------------
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        log("canvas size ${w}x$h px (was ${oldw}x$oldh)")
         val (oldW, oldH) = Pair(W, H)
         dev = resources.displayMetrics.density.toDouble()
         W = w / dev
@@ -411,6 +431,37 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         // Turning the tablet: what was in the middle of a board stays in the middle.
         if (board && zoomInit && oldw > 0 && oldh > 0) configureAdj(bo[0] + (oldW - W) / 2, bo[1] + (oldH - H) / 2)
         invalidate()
+    }
+
+    private val onScreen = IntArray(2)
+
+    /** For the input log: where the canvas is on the screen, looked at every frame, so that the
+     *  window being moved by the system shows as well as a layout of the app's own. */
+    private fun noteWhereOnScreen() {
+        if (!inputLog) return
+        val (x0, y0) = Pair(onScreen[0], onScreen[1])
+        getLocationOnScreen(onScreen)
+        if (onScreen[0] != x0 || onScreen[1] != y0) log("canvas now at ${onScreen[0]},${onScreen[1]} px on the screen (was $x0,$y0)")
+    }
+
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        if (inputLog && Build.VERSION.SDK_INT >= 30) {
+            val t = android.view.WindowInsets.Type.statusBars()
+            val n = android.view.WindowInsets.Type.navigationBars()
+            log("insets: status bar ${if (insets.isVisible(t)) "shown" else "hidden"} ${insets.getInsets(t).top} px, navigation bar ${if (insets.isVisible(n)) "shown" else "hidden"} ${insets.getInsets(n).bottom} px")
+        }
+        return super.onApplyWindowInsets(insets)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val a = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull()
+        log("canvas attached: ${if (a?.isInMultiWindowMode == true) "split screen / multi-window" else "full screen"}, screen ${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels} px")
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        log(if (hasWindowFocus) "window has focus" else "window lost focus")
     }
 
     private fun allocated() {
@@ -585,6 +636,8 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         val nx = max(0.0, min(hval ?: sx, hUpper() - W))
         val ny = max(0.0, min(vval ?: sy, vUpper() - H))
         val moved = nx != sx || ny != sy
+        // For the input log: a big step of the view that no finger is making at the moment.
+        if (moved && tg == null && hypot(nx - sx, ny - sy) >= 20) log("view jumps by ${(nx - sx).roundToInt()},${(ny - sy).roundToInt()} dp with no finger on it")
         sx = nx
         sy = ny
         if (moved) {
@@ -1179,6 +1232,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
     internal var layer: Bitmap? = null   // the frozen part of the stroke being written (view size)
 
     override fun onDraw(canvas: Canvas) {
+        noteWhereOnScreen()
         val d = doc
         canvas.drawColor(canvasBg)
         if (d == null || W <= 0 || tops.isEmpty()) return
@@ -1355,7 +1409,8 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
     internal val touches = LinkedHashMap<Int, Pair<Double, Double>>()
     /** Each touch's contact (see [touchSize]): when it came down, its size then (getSize), and
      *  the largest and smallest it has been. */
-    private class Contact(val at: Long, val first: Double, var most: Double, var least: Double)
+    private class Contact(val at: Long, val first: Double, var most: Double, var least: Double,
+                          val afterPen: Boolean = false, val suspect: Boolean = afterPen)
     private val touchSizes = HashMap<Int, Contact>()
     private val rejected = HashSet<Int>()
     internal var tg: TouchGesture? = null
@@ -1501,9 +1556,13 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
                 val i = e.actionIndex
                 // A touch the system took for the palm comes up marked as cancelled.
                 val cancelled = Build.VERSION.SDK_INT >= 33 && (e.flags and MotionEvent.FLAG_CANCELED) != 0
+                if (inputLog) log("up: ${kindOf(e, i)} id ${e.getPointerId(i)} at ${(e.getX(i) / dev).roundToInt()},${(e.getY(i) / dev).roundToInt()}${if (cancelled) " (cancelled by the system)" else ""}")
                 if (cancelled) pointerCancel(e, i) else pointerUp(e, i)
             }
-            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) pointerCancel(e, i)
+            MotionEvent.ACTION_CANCEL -> {
+                if (inputLog) log("cancel: the system took back ${e.pointerCount} pointer(s)")
+                for (i in 0 until e.pointerCount) pointerCancel(e, i)
+            }
         }
         return true
     }
@@ -1512,7 +1571,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
 
     private fun pointerDown(e: MotionEvent, i: Int) {
         val (x, y) = px(e, i)
-        if (TRIAL) log("down: ${kindOf(e, i)} id ${e.getPointerId(i)} tool ${e.getToolType(i)} at ${x.roundToInt()},${y.roundToInt()} size ${"%.2f".format(e.getTouchMajor(i))} pressure ${"%.3f".format(e.getPressure(i))} flags ${e.flags}")
+        if (TRIAL || inputLog) log("down: ${kindOf(e, i)} id ${e.getPointerId(i)} tool ${e.getToolType(i)} at ${x.roundToInt()},${y.roundToInt()} size ${"%.2f".format(e.getSize(i))} major ${"%.1f".format(e.getTouchMajor(i) / dev)} dp pressure ${"%.3f".format(e.getPressure(i))} flags ${e.flags}")
         when (kindOf(e, i)) {
             "pen" -> penDownEvent(e, i, x, y)
             "touch" -> {
@@ -1533,9 +1592,12 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
                 penSeen = mono()
                 if (penDown && id == penId) penMove(e, i)
             }
-            "touch" -> if (id in touches) {
-                touches[id] = Pair(x, y)
-                touchSize(id, e.getSize(i).toDouble(), e.getTouchMajor(i) / dev)
+            "touch" -> {
+                if (inputLog) log("finger $id at ${x.roundToInt()},${y.roundToInt()} size ${"%.2f".format(e.getSize(i))} major ${"%.1f".format(e.getTouchMajor(i) / dev)} dp${if (id in touches) "" else " (set aside)"}")
+                if (id in touches) {
+                    touches[id] = Pair(x, y)
+                    touchSize(id, e.getSize(i).toDouble(), e.getTouchMajor(i) / dev)
+                }
             }
             else -> mouseMove(e, i, x, y)
         }
@@ -1863,7 +1925,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
 
     override fun onHoverEvent(e: MotionEvent): Boolean {
         val kind = kindOf(e, 0)
-        if (TRIAL && e.actionMasked != MotionEvent.ACTION_HOVER_MOVE) log("hover ${MotionEvent.actionToString(e.actionMasked)} $kind at ${(e.x / dev).roundToInt()},${(e.y / dev).roundToInt()}")
+        if ((TRIAL || inputLog) && e.actionMasked != MotionEvent.ACTION_HOVER_MOVE) log("hover ${MotionEvent.actionToString(e.actionMasked)} $kind at ${(e.x / dev).roundToInt()},${(e.y / dev).roundToInt()}")
         val was = hover
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -2042,12 +2104,16 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
      *  not report sizes gives 0, and nothing is decided by it.) */
     private fun touchSize(id: Int, size: Double, major: Double) {
         if (id !in touches || (size <= 0.0 && major <= 0.0)) return
-        val c = touchSizes.getOrPut(id) { Contact(mono(), size, size, size) }
+        val c = touchSizes.getOrPut(id) {
+            val afterPen = mono() - penSeen < AFTER_PEN_MS
+            Contact(mono(), size, size, size, afterPen, mono() - penSeen < AFTER_PEN_SUSPECT_MS || !hasWindowFocus())
+        }
         c.most = max(c.most, size)
         c.least = min(c.least, size)
         val g = tg
-        if (size >= PALM_SIZE || major > PALM_CONTACT_DP) {
-            log("touch $id is a palm (size ${"%.2f".format(size)}, ${major.roundToInt()} dp): set aside")
+        val handAfterPen = c.suspect && size >= AFTER_PEN_PALM_SIZE
+        if (size >= PALM_SIZE || major > PALM_CONTACT_DP || handAfterPen) {
+            log("touch $id is a palm (size ${"%.2f".format(size)}, ${major.roundToInt()} dp${if (handAfterPen) ", right after the pen" else ""}): set aside")
             touches.remove(id)
             touchSizes.remove(id)
             rejected.add(id)
@@ -2062,17 +2128,22 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         }
         if (g != null && !g.unsteady && c.least > 0 && c.most > 1.8 * c.least && c.most - c.least > 0.25) {
             g.unsteady = true
-            if (TRIAL) log("touch $id changed size ${"%.2f".format(c.least)} -> ${"%.2f".format(c.most)}: no flick from it")
+            if (TRIAL || inputLog) log("touch $id changed size ${"%.2f".format(c.least)} -> ${"%.2f".format(c.most)}: no flick from it")
         }
     }
 
     /** A big touch only just come down: the page waits a moment before following it (it may be a
-     *  hand rolling on, about to show itself as one). A finger pressed hard is followed after that,
-     *  catching up with where it has gone. */
+     *  hand rolling on, about to show itself as one). A finger is followed after that, catching up
+     *  with where it has gone. */
     private fun heldBack(): Boolean {
         val now = mono()
         return touchSizes.entries.any { (id, c) -> id in touches && c.most >= BIG_TOUCH_SIZE && now - c.at < BIG_TOUCH_HOLD_MS }
     }
+
+    /** How far the fingers must go before the page follows them: further for a touch right after
+     *  the pen (see [AFTER_PEN_DEAD_DP]). */
+    private fun deadZone(): Double =
+        if (touchSizes.entries.any { (id, c) -> id in touches && c.afterPen }) AFTER_PEN_DEAD_DP else 8.0
 
     /** Put the view back where it was when a touch gesture began: it was a hand, not a finger. */
     private fun undoGesture(g: TouchGesture, why: String) {
@@ -2132,6 +2203,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         }
         val d = doc ?: return
         if (n == 0) {
+            if (old != null) log("touch gesture ends (${if (lifted) "lifted" else "set aside"}): moved ${old.moved}, view zoom ${"%.3f".format(zoom)} at ${h().roundToInt()},${v().roundToInt()}")
             tg = null
             val pages = d.pages.size
             if (pull != 0.0) pullRelease()
@@ -2178,7 +2250,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         )
         g.pinched = (old?.pinched == true) || n > 1
         tg = g
-        if (TRIAL) log("touch gesture: $n finger(s), zoom ${"%.3f".format(zoom)}, span ${"%.1f".format(sp)}, ids ${touches.keys}")
+        if (TRIAL || inputLog) log("touch gesture: $n finger(s), zoom ${"%.3f".format(zoom)}, span ${"%.1f".format(sp)}, ids ${touches.keys}")
         if (rulerZone(cx, cy) != null) {
             // Fingers on the ruler handle the ruler: one moves it, two also turn it.
             val pts = touches.values.toList()
@@ -2277,9 +2349,11 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         if (heldBack()) return
         if (!g.moved) {
             // A small dead zone, so that a brush of the hand does not move the page.
-            if (hypot(cx - g.cx, cy - g.cy) < 8 && abs(sp - g.span) < 8) return
+            val dead = deadZone()
+            if (hypot(cx - g.cx, cy - g.cy) < dead && abs(sp - g.span) < dead) return
             g.moved = true
             stopPress()
+            log("touch moves the view: ${g.n} finger(s) ${touches.keys}, ${"%.0f".format(hypot(cx - g.cx, cy - g.cy))} dp so far, sizes ${touchSizes.values.joinToString { "%.2f-%.2f".format(it.least, it.most) }}")
         }
         var zz = g.zoom
         if (g.n > 1 && !g.zooming && abs(sp - g.span) > max(24.0, 0.08 * g.span)) {
@@ -2289,7 +2363,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
             g.span = sp
         }
         if (g.n > 1 && g.zooming && g.span > 12) zz = clamp(zz * sp / g.span, minZoom(), maxZoomNow())
-        if (TRIAL && abs(zz - zoom) > 1e-6) log("zoom ${"%.3f".format(zoom)} -> ${"%.3f".format(zz)} (n ${g.n}, span ${"%.1f".format(g.span)} -> ${"%.1f".format(sp)})")
+        if ((TRIAL || inputLog) && abs(zz - zoom) > 1e-6) log("zoom ${"%.3f".format(zoom)} -> ${"%.3f".format(zz)} (n ${g.n}, span ${"%.1f".format(g.span)} -> ${"%.1f".format(sp)})")
         // The page point that was between the fingers stays between them.
         // One finger drags the page along, so that letting go far enough turns it; fingers that
         // zoom keep to the page they hold.
@@ -2392,6 +2466,7 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
         val last = track.last()
         val t1 = last[0]
         if (mono() - t1 > 60) return
+        log("fling from a ${track.size}-sample drag")
         // The speed is fitted to the last moments of the drag (least squares), not taken from its
         // two ends: as a contact lifts its middle can jump, and one such jump alone once made a
         // brush of the hand throw the page far away. A last step out of all proportion to the

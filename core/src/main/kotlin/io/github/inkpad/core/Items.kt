@@ -108,6 +108,9 @@ sealed class Item : Shaped {
 
     abstract fun toData(ctx: SaveCtx): LinkedHashMap<String, Any?>
 
+    /** The item as written into its page's file, id included. */
+    internal open fun savedJson(ctx: SaveCtx): String = JsonOut.write(toData(ctx).also { it["id"] = itemId })
+
     companion object {
         fun fromData(d: Map<String, Any?>, images: List<ImageData>): Item = when (d["k"]) {
             "s" -> Stroke.fromData(d)
@@ -164,6 +167,21 @@ class Stroke(
     override fun toData(ctx: SaveCtx) = linkedMapOf<String, Any?>(
         "k" to "s", "t" to tool, "c" to color.toList(), "w" to width, "ps" to sens, "d" to dash, "q" to packPoints(pts),
     ).also { if (open) it["o"] = true }
+
+    /** What this stroke was last written as, and what it was like then. A big whiteboard has
+     *  thousands of strokes, and packing every one again at every autosave held up the pen; a
+     *  stroke is written again only once something that is saved of it has changed. (It may be
+     *  read from the thread that writes the file: it is replaced whole, never changed.) */
+    private class Saved(val open: Boolean, val color: Color, val n: Int, val box: Box, val id: String?, val json: String)
+    @Volatile private var saved: Saved? = null
+
+    override fun savedJson(ctx: SaveCtx): String {
+        val s = saved
+        if (s != null && s.open == open && s.n == pts.size && s.id == id && s.color.contentEquals(color) && s.box.contentEquals(bbox)) return s.json
+        val json = super.savedJson(ctx)
+        saved = Saved(open, color.copyOf(), pts.size, bbox.copyOf(), id, json)
+        return json
+    }
 
     companion object {
         fun fromData(d: Map<String, Any?>): Stroke {

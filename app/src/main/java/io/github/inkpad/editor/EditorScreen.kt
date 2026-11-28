@@ -618,10 +618,10 @@ private fun Header(ed: EditorState, compact: Boolean) {
                 ed.finding = true
                 ed.find()
             }) { Icon("search", Color.White) }
-            Spacer(Modifier.weight(1f))
-            if (!compact) {
-                Box(Modifier.horizontalScroll(rememberScrollState())) { ToolGroup(ed) }
-                Spacer(Modifier.weight(1f))
+            // The tools get only what the buttons on either side leave them, and scroll when that
+            // is too little (a narrow split-screen window), rather than squeezing those buttons.
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                if (!compact) Box(Modifier.horizontalScroll(rememberScrollState())) { ToolGroup(ed) }
             }
             PopButton({ open -> HeaderButton(onClick = open) { Icon("page_add", Color.White) } }) { close -> AddPagePanel(ed, close) }
             PopButton({ open -> HeaderButton(onClick = open) { Icon("share", Color.White) } }) { close ->

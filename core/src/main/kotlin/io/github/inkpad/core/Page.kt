@@ -68,6 +68,16 @@ class Page(
 
     fun blankLike() = Page(w, h, paper, color = color, board = board)
 
+    /** The page as it is now, for drawing on another thread: the same items, in a list of its own. */
+    fun frozen() = Page(w, h, paper, pdf, pdfPage, color, board).also { page ->
+        page.id = id
+        page.rot = rot
+        page.items = ArrayList(items)
+    }
+
+    /** A whiteboard big enough for drawing all of it, or packing all of it, to be felt. */
+    val large get() = board && pdf == null && items.size >= LARGE_BOARD
+
     fun clone() = Page(w, h, paper, pdf, pdfPage, color, board).also { page ->
         page.rot = rot
         page.items = ArrayList(items.map { it.transformed(1.0, 0.0, 0.0, 0.0, 0.0) })
@@ -93,11 +103,20 @@ class Page(
     }
 }
 
+/** How many items make a whiteboard large (see [Page.large]). */
+const val LARGE_BOARD = 512
+
 /** The part of a page worth showing: all of it, or a whiteboard's content. */
 fun pageBox(page: Page): Box {
     if (!page.board) return doubleArrayOf(0.0, 0.0, page.w, page.h)
     var box: Box? = null
     for (it in page.items) box = Geom.union(box, it.bbox)
+    return boardBox(page, box)
+}
+
+/** A whiteboard's content, given the box its items fill (null: none), padded to a sensible
+ *  size and shape. */
+fun boardBox(page: Page, box: Box?): Box {
     if (box == null) return doubleArrayOf(page.w / 2 - 400, page.h / 2 - 300, page.w / 2 + 400, page.h / 2 + 300)
     // Pad, and keep a sensible minimum size and shape.
     val cx = (box[0] + box[2]) / 2

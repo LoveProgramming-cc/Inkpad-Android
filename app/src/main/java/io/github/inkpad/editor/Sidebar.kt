@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +51,7 @@ import io.github.inkpad.core.pageBox
 import io.github.inkpad.core.tr
 import io.github.inkpad.core.trf
 import io.github.inkpad.pdf.PdfPages
+import io.github.inkpad.core.BoardOverview
 import io.github.inkpad.render.pageBitmap
 import io.github.inkpad.ui.Icon
 import io.github.inkpad.ui.Label
@@ -72,8 +74,8 @@ object Thumbs {
     fun key(page: Page, w: Int, h: Int) = "${System.identityHashCode(page)}:${page.rev}:${page.paper}:${page.rot}:${page.w}x${page.h}:$w×$h"
     fun cached(key: String): Bitmap? = cache.get(key)
 
-    fun make(page: Page, w: Int, h: Int): Bitmap {
-        val key = key(page, w, h)
+    /** [page] may be a frozen copy (Page.frozen) of the page [key] was made for. */
+    fun make(page: Page, w: Int, h: Int, key: String = key(page, w, h)): Bitmap {
         cache.get(key)?.let { return it }
         val (x0, y0, x1, y1) = pageBox(page)
         val bmp = if (page.board) pageBitmap(page, 0.0, Pair(w, h))
@@ -91,7 +93,12 @@ fun PageThumb(page: Page, w: Int, h: Int, rev: Int = page.rev, modifier: Modifie
     val ph = (h * density).toInt()
     var bmp by remember(page, rev, pw, ph) { mutableStateOf(Thumbs.cached(Thumbs.key(page, pw, ph))) }
     LaunchedEffect(page, rev, pw, ph) {
-        if (bmp == null) bmp = withContext(Thumbs.dispatcher) { runCatching { Thumbs.make(page, pw, ph) }.getOrNull() }
+        if (bmp == null) {
+            // A big board is drawn from a copy of its list of items: the pen may add to it meanwhile.
+            val key = Thumbs.key(page, pw, ph)
+            val source = if (page.large) page.frozen() else page
+            bmp = withContext(Thumbs.dispatcher) { runCatching { Thumbs.make(source, pw, ph, key) }.getOrNull() }
+        }
     }
     val (x0, y0, x1, y1) = pageBox(page)
     val k = if (page.board) 1.0 else min(w / (x1 - x0), h / (y1 - y0))
@@ -195,22 +202,16 @@ fun Minimap(ed: EditorState, modifier: Modifier) {
     val p = palette
     val c = ed.canvas
     val page = ed.doc.pages[c.currentPageIndex().coerceIn(0, ed.doc.pages.size - 1)]
-    // Which parts of the board are written on: small blocks, not the ink itself (illegible at this size).
-    val (box, cells, cell) = remember(page, page.rev, page.items.size) {
-        val b = pageBox(page)
-        val cl = max(max((b[2] - b[0]) / 64, (b[3] - b[1]) / 44), 1e-6)
-        val set = HashSet<Long>()
-        for (it in page.items) {
-            if (it is io.github.inkpad.core.Image || it is io.github.inkpad.core.Text) {
-                val (bx0, by0, bx1, by1) = it.bbox
-                for (cx in ((bx0 - b[0]) / cl).toInt()..((bx1 - b[0]) / cl).toInt()) for (cy in ((by0 - b[1]) / cl).toInt()..((by1 - b[1]) / cl).toInt()) set.add(cx.toLong() shl 32 or (cy.toLong() and 0xffffffff))
-            } else {
-                val line = it.polyline() ?: continue
-                if (line.isEmpty()) continue
-                for (pt in if (line.size > 1) Geom.densify(line, cl * 0.45) else line) set.add(((pt[0] - b[0]) / cl).toInt().toLong() shl 32 or (((pt[1] - b[1]) / cl).toInt().toLong() and 0xffffffff))
-            }
-        }
-        Triple(b, set, cl)
+    // Which parts of the board are written on: small blocks, not the ink itself (illegible at
+    // this size). Strokes written are added to them as they come, not the whole board counted again.
+    val overview = remember(ed.doc) { BoardOverview() }
+    DisposableEffect(ed.doc) {
+        val stop = ed.doc.listen { overview.changed(it) }
+        onDispose { stop() }
+    }
+    val version = remember(page, page.rev, page.items.size) {
+        overview.refresh(page)
+        overview.version
     }
     var fit by remember { mutableStateOf(doubleArrayOf(0.0, 0.0, 1.0, 0.0, 0.0)) }
     Column(modifier.width(216.dp).shadow(10.dp, RoundedCornerShape(16.dp)).background(p.popoverBg, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))) {
@@ -223,6 +224,9 @@ fun Minimap(ed: EditorState, modifier: Modifier) {
         }) {
             val view = c.viewBox() ?: return@Canvas
             zoom.let { }
+            version.let { }
+            val box = overview.box
+            val cell = overview.cell
             val u = Geom.union(box, view)!!
             var (rx0, ry0, rx1, ry1) = u
             val pad = 0.04 * max(rx1 - rx0, ry1 - ry0)
@@ -235,10 +239,11 @@ fun Minimap(ed: EditorState, modifier: Modifier) {
             fit = doubleArrayOf(rx0, ry0, s, ox, oy)
             val d = density
             val side = max(cell * s + 0.6, 2.0).toFloat() * d
-            for (key in cells) {
-                val cx = (key shr 32).toInt()
-                val cy = key.toInt()
-                drawRect(ink.copy(alpha = 0.55f), Offset(((ox + (box[0] + cx * cell - rx0) * s) * d).toFloat(), ((oy + (box[1] + cy * cell - ry0) * s) * d).toFloat()), Size(side, side))
+            val blocks = ink.copy(alpha = 0.55f)
+            for (key in overview.cells) {
+                val cx = BoardOverview.cellX(key)
+                val cy = BoardOverview.cellY(key)
+                drawRect(blocks, Offset(((ox + (overview.originX + cx * cell - rx0) * s) * d).toFloat(), ((oy + (overview.originY + cy * cell - ry0) * s) * d).toFloat()), Size(side, side))
             }
             val x = (ox + (view[0] - rx0) * s) * d
             val y = (oy + (view[1] - ry0) * s) * d

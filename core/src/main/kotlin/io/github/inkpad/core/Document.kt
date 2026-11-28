@@ -63,10 +63,13 @@ class Snapshot(
     val pages: LinkedHashMap<String, String>,
     val pdfs: List<Source>,
     val images: List<Source>,
-    val cover: ByteArray,
+    makeCover: () -> ByteArray,
     val rev: Int,
     val id: String,
-)
+) {
+    /** Drawn when the file is written, on that thread (see Document.coverMaker). */
+    val cover: ByteArray by lazy(makeCover)
+}
 
 class Document(template: Template? = null) {
     var pages = arrayListOf(if (template != null) Page(template.w, template.h, template.paper, color = template.color) else Page())
@@ -76,7 +79,8 @@ class Document(template: Template? = null) {
     val undoStack = ArrayList<Action>()
     val redoStack = ArrayList<Action>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<(Event) -> Unit>()
-    private var coverPng: ByteArray? = null
+    @Volatile private var coverPng: ByteArray? = null
+    @Volatile private var coverGen = 0   // counts the times coverPng was dropped
     var id: String = Ids.hex()                 // stable across renames and moves; what sync tracks
     var gonePages = HashSet<String>()          // ids of pages removed from the document
     var coverSpec: Pair<String, Color>? = null // (style, colour) of a designed cover; null shows the first page
@@ -96,7 +100,7 @@ class Document(template: Template? = null) {
 
     fun emit(e: Event) {
         if (e is Event.Pages || (e is Event.Added && pages.firstOrNull() === e.page) || (e is Event.Dirty && pages.firstOrNull() === e.page)) {
-            coverPng = null
+            dropCover()
         }
         for (fn in listeners) fn(e)
     }
@@ -231,8 +235,43 @@ class Document(template: Template? = null) {
 
     fun setCover(spec: Pair<String, Color>?) {
         coverSpec = spec
-        coverPng = null
+        dropCover()
         touch()
+    }
+
+    private fun dropCover() = synchronized(this) {
+        coverPng = null
+        coverGen += 1
+    }
+
+    /** The cover, or how to draw it on the thread that writes the file. Drawing every stroke of
+     *  a big whiteboard takes a good part of a second, and autosave must not stop the pen for it:
+     *  such a board is drawn from a copy of its list of items, after the snapshot is taken. */
+    private fun coverMaker(): () -> ByteArray {
+        coverPng?.let { png -> return { png } }
+        val page = pages[0]
+        if (coverSpec != null || !page.large) {
+            val png = cover()
+            return { png }
+        }
+        val frozen = Document().also { d ->
+            d.pages = arrayListOf(page.frozen())
+            d.file = file
+        }
+        val gen = coverGen
+        return {
+            frozen.cover().also { png -> synchronized(this) { if (coverGen == gen) coverPng = png } }
+        }
+    }
+
+    /** Write every stroke of the big whiteboards into its saved form ahead of the first save
+     *  (on another thread, right after opening), so that that save has nothing to pack either. */
+    fun warmSaveCache() {
+        val ctx = SaveCtx()
+        for (page in pages.toList()) {
+            if (!page.large) continue
+            for (it in page.items.toList()) if (it is Stroke && it.id != null) it.savedJson(ctx)
+        }
     }
 
     fun displayName(): String = file?.nameWithoutExtension ?: tr("未命名笔记")
@@ -309,16 +348,23 @@ class Document(template: Template? = null) {
             val hasImage = page.items.any { it is Image }
             val blob = page.blob
             if (blob == null || blob.first != page.rev || hasImage) {
-                val items = page.items.map { it.toData(ctx).also { d -> d["id"] = it.itemId } }
+                // Each item as it was written last time, unless it has changed since (a stroke
+                // keeps its text; see Stroke.savedJson).
+                val text = StringBuilder("{\"items\":[")
+                page.items.forEachIndexed { i, it ->
+                    if (i > 0) text.append(',')
+                    text.append(it.savedJson(ctx))
+                }
                 // Tombstones are only needed until every device has seen the removal; cap them.
-                page.blob = Pair(page.rev, JsonOut.write(linkedMapOf("items" to items, "gone" to lastSorted(page.gone))))
+                text.append("],\"gone\":").append(JsonOut.write(lastSorted(page.gone))).append('}')
+                page.blob = Pair(page.rev, text.toString())
             }
             blobs[page.id] = page.blob!!.second
         }
         val meta = linkedMapOf<String, Any?>("format" to "inkpad", "version" to 3, "pages" to metaPages, "id" to id, "gone" to lastSorted(gonePages))
         if (orderMt != 0.0) meta["order_mt"] = orderMt
         coverSpec?.let { meta["cover"] = listOf(it.first, it.second.toList()) }
-        return Snapshot(JsonOut.write(meta), blobs, pdfs.map { it.source }, ctx.images.map { it.source }, cover(), rev, id)
+        return Snapshot(JsonOut.write(meta), blobs, pdfs.map { it.source }, ctx.images.map { it.source }, coverMaker(), rev, id)
     }
 
     /** Whether the file was written by something else (a sync) since this document read it. */

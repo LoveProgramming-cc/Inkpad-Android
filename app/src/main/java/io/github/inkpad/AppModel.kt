@@ -55,6 +55,10 @@ class EditorSession(file: File, val app: AppModel) {
     val title get() = file.nameWithoutExtension
 
     private fun attach() {
+        // A big whiteboard's strokes are packed for saving now, so that the first autosave
+        // does not stop the pen to do it.
+        val opened = doc
+        writer.execute { runCatching { opened.warmSaveCache() } }
         unlisten = doc.listen { e ->
             if (e is Event.State || e is Event.Pages || e is Event.Meta) {
                 main.post {
@@ -273,25 +277,50 @@ class AppModel(val context: Context) {
     private val settingsHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var settingsWrite: Runnable? = null
 
-    // The input log (settings: "record input log"): lines are gathered and written a little later,
-    // so that logging costs the pen nothing; the last 300 KB are kept.
+    // The input log (settings: "record input log"): lines are gathered and appended a little later,
+    // one writer at a time, so that logging costs the pen nothing. Each line carries the time of
+    // day, so that a moment remembered ("about twenty past eight") can be found. Past 40 MB the log
+    // becomes the old log and a new one begins: some 80 MB, many hours of writing, are kept.
     private val logLines = ArrayList<String>()
     private var logPending = false
+    private val logWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val logClock = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT)
     fun inputLogFile() = File(context.filesDir, "input.log")
+    private fun oldInputLogFile() = File(context.filesDir, "input.old.log")
 
     fun logInput(line: String) {
-        synchronized(logLines) { logLines.add(line) }
+        val stamped = logClock.format(java.util.Date()) + " " + line
+        synchronized(logLines) { logLines.add(stamped) }
         if (logPending) return
         logPending = true
         main.postDelayed({
             logPending = false
             val lines = synchronized(logLines) { ArrayList(logLines).also { logLines.clear() } }
-            Thread {
+            logWriter.execute {
                 val f = inputLogFile()
-                val old = if (f.exists()) f.readText() else ""
-                f.writeText((old + lines.joinToString("\n") + "\n").takeLast(300_000))
-            }.start()
+                f.appendText(lines.joinToString("\n", postfix = "\n"))
+                if (f.length() > 40_000_000) {
+                    oldInputLogFile().delete()
+                    f.renameTo(oldInputLogFile())
+                }
+            }
         }, 1000)
+    }
+
+    /** The whole input log, the old part first, as one file to save; null if there is none. */
+    fun inputLogForSaving(): File? {
+        val parts = listOf(oldInputLogFile(), inputLogFile()).filter { it.exists() }
+        if (parts.isEmpty()) return null
+        val out = File(context.cacheDir, "input.log")
+        out.outputStream().use { o -> for (f in parts) f.inputStream().use { it.copyTo(o) } }
+        return out
+    }
+
+    fun clearInputLog() {
+        logWriter.execute {
+            inputLogFile().delete()
+            oldInputLogFile().delete()
+        }
     }
 
     fun rememberView(id: String, memo: List<Double>) {
