@@ -553,7 +553,7 @@ fun EditorScreen(app: AppModel, session: EditorSession) {
  *  then only brings the bar back for a moment, and it takes a second swipe to leave the app.
  *  (Android lets no app keep the home gesture to itself; this is what it allows.) */
 @Composable
-private fun ImmersiveWhileEditing() {
+internal fun ImmersiveWhileEditing() {
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(view) {
         val window = (view.context as? android.app.Activity)?.window
@@ -1146,7 +1146,7 @@ private fun PalettePanel(ed: EditorState, colorsKey: String, indexKey: String, a
                 }
             }
         }
-        if (custom) CustomColor(ed, current ?: doubleArrayOf(0.0, 0.0, 0.0), close) { choose(it) }
+        if (custom) CustomColor(current ?: doubleArrayOf(0.0, 0.0, 0.0), close, { then -> ed.canvas.pickColor(then) }) { choose(it) }
         if (!add && colors.size > 1) {
             Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(palette.ink(0.1f)))
             MenuList(listOf(MenuItem(tr("删除此颜色"), danger = true) {
@@ -1162,7 +1162,7 @@ private fun PalettePanel(ed: EditorState, colorsKey: String, indexKey: String, a
  *  (saturation and brightness across a square, the hue along a bar), the colour taken from the page
  *  with an eyedropper, and its hex code. */
 @Composable
-private fun CustomColor(ed: EditorState, start: DoubleArray, close: () -> Unit, done: (DoubleArray) -> Unit) {
+internal fun CustomColor(start: DoubleArray, close: () -> Unit, pick: ((DoubleArray) -> Unit) -> Unit, done: (DoubleArray) -> Unit) {
     val p = palette
     val hsv = remember { mutableStateOf(FloatArray(3).also { android.graphics.Color.colorToHSV(argb(start), it) }) }
     var tab by remember { mutableStateOf("spectrum") }
@@ -1250,7 +1250,7 @@ private fun CustomColor(ed: EditorState, start: DoubleArray, close: () -> Unit, 
             PillButton(onClick = {
                 // The panel goes, and the colour is taken from the page (see PageCanvas.pickColor).
                 close()
-                ed.canvas.pickColor { c -> done(c) }
+                pick { c -> done(c) }
             }) { Icon("pipette", size = 20.dp) }
             Swatch(now, size = 30)
             Box(Modifier.weight(1f)) {

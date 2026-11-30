@@ -208,6 +208,8 @@ class AppModel(val context: Context) {
     private val main = Handler(Looper.getMainLooper())
 
     var session by mutableStateOf<EditorSession?>(null)
+    /** A painting open instead (see io.github.inkpad.paint); never both at once. */
+    var paint by mutableStateOf<io.github.inkpad.paint.PaintSession?>(null)
     val libraryTick = mutableIntStateOf(0)
     var toast by mutableStateOf<String?>(null)
     var toastButton by mutableStateOf<String?>(null)
@@ -229,7 +231,7 @@ class AppModel(val context: Context) {
     private var editPending = false
     private val watchTimer = object : Runnable {
         override fun run() {
-            if (session == null) return
+            if (session == null && paint == null) return
             if (!editPending && !syncing && foreground) syncOpen()
             main.postDelayed(this, (settings.syncEvery() * 1000).toLong())
         }
@@ -242,7 +244,7 @@ class AppModel(val context: Context) {
         // Every ten minutes while the library is showing, as the desktop does.
         main.postDelayed(object : Runnable {
             override fun run() {
-                if (session == null && foreground) sync(quiet = true)
+                if (session == null && paint == null && foreground) sync(quiet = true)
                 main.postDelayed(this, 600_000)
             }
         }, 600_000)
@@ -349,6 +351,10 @@ class AppModel(val context: Context) {
     // -- notebooks ----------------------------------------------------------------------------
 
     fun open(f: File) {
+        if (io.github.inkpad.core.paint.PaintDocument.isPaint(f)) {
+            openPaint(f)
+            return
+        }
         try {
             val s = EditorSession(f, this)
             s.onEdit = { syncAfterEdit() }
@@ -359,6 +365,29 @@ class AppModel(val context: Context) {
         } catch (e: Exception) {
             alert = tr("无法打开笔记本") + "\n" + (e.message ?: e.toString())
         }
+    }
+
+    fun openPaint(f: File) {
+        try {
+            val s = io.github.inkpad.paint.PaintSession(f, this)
+            s.onEdit = { syncAfterEdit() }
+            paint = s
+            syncOpen()
+            main.removeCallbacks(watchTimer)
+            main.postDelayed(watchTimer, (settings.syncEvery() * 1000).toLong())
+        } catch (e: Exception) {
+            alert = tr("无法打开绘画") + "\n" + (e.message ?: e.toString())
+        }
+    }
+
+    fun closePaint() {
+        paint?.close()
+        paint = null
+        main.removeCallbacks(watchTimer)
+        main.removeCallbacks(editTimer)
+        editPending = false
+        refreshLibrary()
+        sync(quiet = true)
     }
 
     fun closeEditor() {
@@ -388,7 +417,7 @@ class AppModel(val context: Context) {
             syncNext = Pair(quiet && (next?.first ?: true), only && (next?.second ?: true))
             return
         }
-        val one = only && session != null
+        val one = only && (session != null || paint != null)
         val began = System.currentTimeMillis()
         syncing = true
         syncFraction = 0.0
@@ -396,7 +425,8 @@ class AppModel(val context: Context) {
         syncError = null
         val s = session
         if (s != null && s.canvas?.isBusy() != true) s.save(wait = true)
-        val which = if (one) s?.let { listOf(it.file) } else null
+        paint?.let { if (!it.busy()) it.save(wait = true) }
+        val which = if (one) (s?.let { listOf(it.file) } ?: paint?.let { listOf(it.file) }) else null
         // Thorough when the user asks for a sync, and once when the app has started; quick otherwise
         // (the sync decides for itself when it is time to look again).
         val thorough: Boolean? = if (!quiet || !syncChecked) true else null
@@ -455,7 +485,7 @@ class AppModel(val context: Context) {
     // often as the settings say) for what other devices wrote. Only that notebook is touched.
 
     fun syncOpen() {
-        if (session != null && GoogleAccount.connected(context)) sync(quiet = true, only = true)
+        if ((session != null || paint != null) && GoogleAccount.connected(context)) sync(quiet = true, only = true)
     }
 
     /** Sync the open notebook once the pen has rested: after the autosave, and not sooner after the
@@ -470,18 +500,23 @@ class AppModel(val context: Context) {
 
     private fun editTimerFired() {
         editPending = false
-        val s = session ?: return
+        val s = session ?: run {
+            val p = paint ?: return
+            if (p.busy() || syncing) syncAfterEdit() else syncOpen()
+            return
+        }
         if (s.canvas?.isBusy() == true || syncing) syncAfterEdit() else syncOpen()
     }
 
     /** Started again when the interval is changed in the settings. */
     fun watchOpen() {
         main.removeCallbacks(watchTimer)
-        if (session != null) main.postDelayed(watchTimer, (settings.syncEvery() * 1000).toLong())
+        if (session != null || paint != null) main.postDelayed(watchTimer, (settings.syncEvery() * 1000).toLong())
     }
 
     /** After a sync the open notebook may have been replaced, merged, moved or deleted. */
     private fun followOpenNotebook(announce: Boolean) {
+        followOpenPaint(announce)
         val s = session ?: return
         if (s.canvas?.isBusy() == true) {
             // In the middle of a stroke; look again in a moment.
@@ -519,6 +554,42 @@ class AppModel(val context: Context) {
         }
     }
 
+    /** The same for an open painting. */
+    private fun followOpenPaint(announce: Boolean) {
+        val s = paint ?: return
+        if (s.busy()) {
+            main.postDelayed({ followOpenPaint(announce) }, 400)
+            return
+        }
+        if (!s.file.exists()) {
+            val id = s.doc.id
+            val found = LibrarySync.scan(root).first.values.firstOrNull { runCatching { notebookId(it) }.getOrNull() == id }
+            if (found != null) {
+                s.moved(found, sameContent = false)
+            } else {
+                if (s.doc.modified) {
+                    LibrarySync.scan(store.trashDir).first.values.firstOrNull { runCatching { notebookId(it) }.getOrNull() == id }?.let { trashed ->
+                        s.finishStroke()
+                        s.moved(trashed)
+                        s.save(wait = true)
+                    }
+                }
+                s.discard()
+                paint = null
+                show(tr("已删除"))
+                return
+            }
+        }
+        if (s.changedOnDisk()) {
+            try {
+                s.absorb()
+                if (announce) show(tr("这幅画已在其他设备上更改，已重新载入"))
+            } catch (e: Exception) {
+                alert = tr("无法打开绘画") + "\n" + (e.message ?: e.toString())
+            }
+        }
+    }
+
     /** Run a job that talks to Drive while nothing else may sync (the storage manager's). */
     fun withDrive(job: (GoogleDrive, (Double, String) -> Unit) -> Unit, done: (Exception?) -> Unit) {
         if (syncing) {
@@ -546,6 +617,7 @@ class AppModel(val context: Context) {
         foreground = visible
         if (!visible) {
             session?.save(wait = true)
+            paint?.save(wait = true)
             sync(quiet = true)
         } else if (connected && !syncing && System.currentTimeMillis() / 1000.0 - (lastSync ?: 0.0) > 120) {
             sync(quiet = true)

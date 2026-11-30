@@ -119,6 +119,10 @@ class MainActivity : ComponentActivity() {
         "application/octet-stream" to registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { Files.created(it) },
         "application/json" to registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { Files.created(it) },
         "text/plain" to registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { Files.created(it) },
+        // Paintings' exports.
+        "image/jpeg" to registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { Files.created(it) },
+        "image/vnd.adobe.photoshop" to registerForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")) { Files.created(it) },
+        "video/mp4" to registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { Files.created(it) },
     )
 
     private val app get() = (application as InkpadApp).model
@@ -144,7 +148,8 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.key(m.settings["language"]) {
                 Box(Modifier.fillMaxSize().background(p.viewBg)) {
                     val s = m.session
-                    if (s != null) EditorScreen(m, s) else LibraryScreen(m)
+                    val painting = m.paint
+                    if (s != null) EditorScreen(m, s) else if (painting != null) io.github.inkpad.paint.PaintScreen(m, painting) else LibraryScreen(m)
                     if (m.showSettings) SettingsScreen(m) { m.showSettings = false }
                     m.alert?.let { text ->
                         DialogCard({ m.alert = null }) {

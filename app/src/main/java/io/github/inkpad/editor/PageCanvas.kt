@@ -81,14 +81,15 @@ const val BIG_TOUCH_HOLD_MS = 120L
  *  judged strictly by its size the whole time it is down (see [AFTER_PEN_PALM_SIZE]). */
 const val AFTER_PEN_MS = 1500L
 const val AFTER_PEN_DEAD_DP = 20.0
-/** A touch soon after the pen that reads this big at any moment while it is down is the hand, not
- *  a finger: it is set aside and what it did to the view undone. Fingers dragging the page right
- *  after writing read 0.13–0.39 on the vivo Pad (mostly 0.32 or less); the writing hand 0.45–0.84,
- *  mostly from its first sample. A touch that comes down while the window is not focused (the pen
- *  may just have been at work in the app beside it, whose strokes are never seen here) is judged
- *  the same way. Better a firm finger set aside now and then, and put down again, than a hand let
- *  through: the line is drawn below the bigger fingers seen, not above them. */
-const val AFTER_PEN_PALM_SIZE = 0.34
+/** A touch soon after the pen that comes down this big, or stays this big for
+ *  [AFTER_PEN_PALM_HOLD_MS] while it is the only one down, is the hand, not a finger: it is set
+ *  aside and what it did to the view undone. Fingers dragging the page right after writing read
+ *  0.13–0.39 on the vivo Pad, more for a moment when pressed; the writing hand 0.45–0.84, mostly
+ *  from its first sample. Fingers that pinch are never judged so: a palm comes down alone. A touch
+ *  that comes down while the window is not focused (the pen may just have been at work in the app
+ *  beside it, whose strokes are never seen here) is judged the same way. */
+const val AFTER_PEN_PALM_SIZE = 0.45
+const val AFTER_PEN_PALM_HOLD_MS = 80L
 /** How long after the pen a touch is still judged by [AFTER_PEN_PALM_SIZE]. */
 const val AFTER_PEN_SUSPECT_MS = 3000L
 /** How far the fingers must have gone, all told, for letting go to throw the page on. */
@@ -1410,7 +1411,10 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
     /** Each touch's contact (see [touchSize]): when it came down, its size then (getSize), and
      *  the largest and smallest it has been. */
     private class Contact(val at: Long, val first: Double, var most: Double, var least: Double,
-                          val afterPen: Boolean = false, val suspect: Boolean = afterPen)
+                          val afterPen: Boolean = false, val suspect: Boolean = afterPen) {
+        /** Since when it has been at least [AFTER_PEN_PALM_SIZE] without a break, or -1. */
+        var bigSince = -1L
+    }
     private val touchSizes = HashMap<Int, Contact>()
     private val rejected = HashSet<Int>()
     internal var tg: TouchGesture? = null
@@ -2104,14 +2108,19 @@ class PageCanvas(context: Context, val host: CanvasHost) : View(context) {
      *  not report sizes gives 0, and nothing is decided by it.) */
     private fun touchSize(id: Int, size: Double, major: Double) {
         if (id !in touches || (size <= 0.0 && major <= 0.0)) return
+        val landing = id !in touchSizes
+        val now = mono()
         val c = touchSizes.getOrPut(id) {
-            val afterPen = mono() - penSeen < AFTER_PEN_MS
-            Contact(mono(), size, size, size, afterPen, mono() - penSeen < AFTER_PEN_SUSPECT_MS || !hasWindowFocus())
+            val afterPen = now - penSeen < AFTER_PEN_MS
+            Contact(now, size, size, size, afterPen, now - penSeen < AFTER_PEN_SUSPECT_MS || !hasWindowFocus())
         }
         c.most = max(c.most, size)
         c.least = min(c.least, size)
         val g = tg
-        val handAfterPen = c.suspect && size >= AFTER_PEN_PALM_SIZE
+        val alone = touches.size == 1 && (g == null || (g.n <= 1 && !g.pinched))
+        c.bigSince = if (size < AFTER_PEN_PALM_SIZE || !alone) -1L else if (c.bigSince < 0) now else c.bigSince
+        // Come down hand-sized, or stayed hand-sized a while: a firm finger only swells for a moment.
+        val handAfterPen = c.suspect && alone && size >= AFTER_PEN_PALM_SIZE && (landing || now - c.bigSince >= AFTER_PEN_PALM_HOLD_MS)
         if (size >= PALM_SIZE || major > PALM_CONTACT_DP || handAfterPen) {
             log("touch $id is a palm (size ${"%.2f".format(size)}, ${major.roundToInt()} dp${if (handAfterPen) ", right after the pen" else ""}): set aside")
             touches.remove(id)

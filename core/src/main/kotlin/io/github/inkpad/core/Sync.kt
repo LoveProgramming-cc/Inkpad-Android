@@ -716,7 +716,30 @@ object LibrarySync {
                 val taken = synchronizedFileLock {
                     val untouched = localSame && fileSign(path) == stat
                     var replaceIt = untouched && !mineSent   // nothing here that the cloud's version lacks
-                    if (!replaceIt) {
+                    if (!replaceIt && (io.github.inkpad.core.paint.PaintDocument.isPaint(path) || io.github.inkpad.core.paint.PaintDocument.isPaint(theirs))) {
+                        // A painting: merged layer by layer, the same way (see paint/PaintDocument.kt).
+                        try {
+                            val hereDoc = io.github.inkpad.core.paint.PaintDocument.load(path)
+                            val theirDoc = io.github.inkpad.core.paint.PaintDocument.load(theirs)
+                            if (untouched) {
+                                if (io.github.inkpad.core.paint.merge(theirDoc, hereDoc) == 0) replaceIt = true
+                                else theirDoc.save(path)
+                            } else {
+                                io.github.inkpad.core.paint.merge(hereDoc, theirDoc)
+                                hereDoc.save(path)
+                            }
+                            if (!replaceIt) {
+                                theirs.delete()
+                                summary.merged++
+                            }
+                        } catch (e: Exception) {
+                            if (e is InterruptedException) throw e
+                            val copy = unique(File(path.parentFile, path.name.removeSuffix(EXT) + tr("（云端副本）") + EXT))
+                            replace(theirs, copy)
+                            runCatching { setNotebookId(copy, Ids.hex()) }
+                            summary.conflicts++
+                        }
+                    } else if (!replaceIt) {
                         try {
                             val hereDoc = Document.load(path)
                             val theirDoc = Document.load(theirs)

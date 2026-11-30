@@ -51,7 +51,7 @@ object Importer {
             }
             else -> {
                 // A notebook from elsewhere is a notebook of its own here (it may be a copy of one in the library).
-                Document.load(file)   // is it one?
+                if (!io.github.inkpad.core.paint.PaintDocument.isPaint(file)) Document.load(file)   // is it one? (a painting is one too)
                 Pair(app.store.importNotebook(file, folder, stem), null)
             }
         }

@@ -366,6 +366,10 @@ fun LibraryScreen(app: AppModel) {
             lib.newDialog = null
             if (tmpl != null) lib.create(tmpl, title, tr("未命名白板"), true, null)
         }
+        "paint" -> io.github.inkpad.paint.NewPaintDialog(app) { spec ->
+            lib.newDialog = null
+            if (spec != null) io.github.inkpad.paint.createPainting(app, lib.folder, spec)
+        }
     }
     lib.pickFolder?.let { (heading, moving, done) -> FolderPicker(lib, heading, moving) { f ->
         lib.pickFolder = null
@@ -624,6 +628,7 @@ private fun Body(lib: LibraryState, compact: Boolean) {
                     MenuList(listOf(
                         MenuItem(tr("笔记本"), "cover") { lib.newDialog = "notebook" },
                         MenuItem(tr("白板"), "board") { lib.newDialog = "board" },
+                        MenuItem(tr("绘画版"), "brush") { lib.newDialog = "paint" },
                         null,
                         MenuItem(tr("导入 PDF 或 Goodnotes…"), "share") { Importer.importFiles(app, lib.folder) },
                         MenuItem(tr("导入整个文件夹…"), "documents") { Importer.importTree(app, lib.folder) },
