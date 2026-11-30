@@ -305,7 +305,7 @@ private fun resizeCanvas(ui: PaintUi, nw: Int, nh: Int, anchor: Int) {
                 val n = IntArray(nw * nh)
                 if (anchor < 0) {
                     val sx = w.toDouble() / nw; val sy = h.toDouble() / nh
-                    for (y in 0 until nh) for (x in 0 until nw) n[y * nw + x] = io.github.inkpad.core.paint.sample(px, w, h, (x + 0.5) * sx - 0.5, (y + 0.5) * sy - 0.5)
+                    for (y in 0 until nh) for (x in 0 until nw) n[y * nw + x] = io.github.inkpad.core.paint.sample(px, w, h, (x + 0.5) * sx, (y + 0.5) * sy)
                 } else {
                     for (y in 0 until nh) {
                         val oy = y - dy
