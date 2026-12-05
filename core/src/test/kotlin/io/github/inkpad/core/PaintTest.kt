@@ -55,6 +55,28 @@ class PaintTest {
     private fun tmp(): File = Files.createTempDirectory("paint").toFile()
 
     @Test
+    fun deletedLayerSurvivesLargeHistory() {
+        val file = File(tmp(), "Layers.inkpad")
+        val painting = PaintDocument.create(32, 32)
+        val kept = painting.layers.first()
+        val removed = Layer(name = "Removed", z = 2.0, id = "01")
+        val history = (0 until 20_000).map { "f$it" }.toSet()
+        painting.setLayers(listOf(kept, removed))
+        painting.gone.addAll(history)
+        painting.save(file)
+        val peer = PaintDocument.load(file)
+        painting.setLayers(listOf(kept))
+        painting.save()
+        val reopened = PaintDocument.load(file)
+        merge(reopened, peer)
+        merge(peer, reopened)
+        for (copy in listOf(reopened, peer)) {
+            assertEquals(listOf(kept.id), copy.layers.map { it.id })
+            assertTrue(copy.gone == history + removed.id)
+        }
+    }
+
+    @Test
     fun pngKeepsEveryPixel() {
         val px = IntArray(37 * 23) { i -> argb((i * 7) and 255, (i * 13) and 255, (i * 3) and 255, if (i % 5 == 0) 0 else (i * 11) and 255) }
         val back = Png.decode(Png.encode(px, 37, 23))

@@ -11,8 +11,6 @@ import kotlin.concurrent.withLock
 // The document: pages, undo history, item-by-item merging and the .inkpad file format.
 // Translated from B:model.py Document, merge, notebook_id, set_notebook_id (W:src/core/document.js).
 
-const val GONE_LIMIT = 20000
-
 /** The file is no longer the one that the document was read from or last written to. */
 class Changed(path: String) : Exception(path)
 
@@ -30,12 +28,6 @@ fun fileSign(file: File): String? = try {
 }
 
 private fun digest(text: String) = Hash.md5(text.toByteArray(Charsets.UTF_8)).substring(0, 16)
-
-/** Python's sorted(set)[-LIMIT:]: sorted by string value, the end of the list. */
-private fun lastSorted(s: Set<String>): List<String> {
-    val a = s.sorted()
-    return if (a.size > GONE_LIMIT) a.subList(a.size - GONE_LIMIT, a.size) else a
-}
 
 sealed class Event {
     /** Items appended to the end of a page. */
@@ -355,13 +347,13 @@ class Document(template: Template? = null) {
                     if (i > 0) text.append(',')
                     text.append(it.savedJson(ctx))
                 }
-                // Tombstones are only needed until every device has seen the removal; cap them.
-                text.append("],\"gone\":").append(JsonOut.write(lastSorted(page.gone))).append('}')
+                // An offline device can still have any removed item, so save every deletion ID.
+                text.append("],\"gone\":").append(JsonOut.write(page.gone.sorted())).append('}')
                 page.blob = Pair(page.rev, text.toString())
             }
             blobs[page.id] = page.blob!!.second
         }
-        val meta = linkedMapOf<String, Any?>("format" to "inkpad", "version" to 3, "pages" to metaPages, "id" to id, "gone" to lastSorted(gonePages))
+        val meta = linkedMapOf<String, Any?>("format" to "inkpad", "version" to 3, "pages" to metaPages, "id" to id, "gone" to gonePages.sorted())
         if (orderMt != 0.0) meta["order_mt"] = orderMt
         coverSpec?.let { meta["cover"] = listOf(it.first, it.second.toList()) }
         return Snapshot(JsonOut.write(meta), blobs, pdfs.map { it.source }, ctx.images.map { it.source }, coverMaker(), rev, id)

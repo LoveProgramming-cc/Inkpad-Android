@@ -297,7 +297,7 @@ class PaintDocument(w: Int = 2048, h: Int = 2048) {
         val rs = refs.map { linkedMapOf<String, Any?>("id" to it.id, "img" to ref(it.data)) }
         val meta = linkedMapOf<String, Any?>("format" to PAINT_FORMAT, "version" to PAINT_VERSION, "id" to id, "w" to w, "h" to h,
             "bg" to bg.toList(), "paper" to paper, "transparent" to transparent, "layers" to ls, "refs" to rs,
-            "gone" to gone.sorted().takeLast(20000))
+            "gone" to gone.sorted())
         if (mt != 0.0) meta["mt"] = mt
         val frozen = layers
         val fw = w; val fh = h

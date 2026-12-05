@@ -113,6 +113,50 @@ class SyncTest {
     private fun indexOf(c: FakeDrive.Cloud) = Json.parse(c.files.values.first { it.first == LibrarySync.INDEX_NAME }.second.toString(Charsets.UTF_8)).obj()
 
     @Test
+    fun largeDeletionHistorySurvivesTwoSyncRounds() {
+        val history = (0 until 20_000).map { "f$it" }.toSet()
+        val note = File(a, "Review.inkpad")
+        val peerNote = File(b, note.name)
+        val doc = Document()
+        val page = doc.pages.first()
+        val removed = Page().apply { id = "02" }
+        val points = listOf(pt(1.0, 1.0), pt(5.0, 5.0))
+        val kept = Stroke("ball", black, 1.0, points)
+        val blue = Stroke("ball", rgb(0.0, 0.0, 1.0), 1.0, points).apply { id = "01" }
+        doc.addItems(page, listOf(kept, blue))
+        doc.addPages(1, listOf(removed))
+        page.gone.addAll(history)
+        doc.gonePages.addAll(history)
+        doc.save(note)
+        sync(a)
+        sync(b)
+
+        doc.removeItems(page, listOf(blue))
+        doc.removePages(listOf(removed))
+        doc.save()
+        // A bookmark on the stale copy forces an item-by-item merge.
+        val peer = Document.load(peerNote)
+        peer.pages.first().bookmark = true
+        peer.touch()
+        peer.save()
+
+        repeat(2) { round ->
+            sync(a)
+            val result = sync(b)
+            if (round == 0) assertEquals(1, result.merged)
+        }
+        for (file in listOf(note, peerNote)) {
+            val back = Document.load(file)
+            assertEquals(listOf(page.id), back.pages.map { it.id })
+            val survivingPage = back.pages.single()
+            assertEquals(listOf(kept.itemId), survivingPage.items.map { it.itemId })
+            assertTrue(survivingPage.bookmark)
+            assertTrue(survivingPage.gone == history + blue.itemId)
+            assertTrue(back.gonePages == history + removed.id)
+        }
+    }
+
+    @Test
     fun twoDevices() {
         val storeA = Store(a)
         val storeB = Store(b)
