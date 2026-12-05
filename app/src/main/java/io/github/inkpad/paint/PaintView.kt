@@ -775,12 +775,39 @@ class PaintView(context: Context, private val ui: PaintUi) : View(context) {
     }
 
     @SuppressLint("ClickableViewAccessibility")
+    private var toolPointer = -1
+
+    private fun resetTouchStream() {
+        main.removeCallbacks(pickCheck)
+        if (penActive) cancelStroke()
+        penActive = false
+        penByFinger = false
+        toolPointer = -1
+        fingers.clear()
+        gestureStart = null
+        gAnchor = null
+        tapFrom = null
+        guideGrab = -1
+        picking = false
+        pickAt = null
+        dragStart = null
+        grab = -1
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val i = e.actionIndex
+        val action = e.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN) {
+            resetTouchStream()
+            if (action == MotionEvent.ACTION_CANCEL) {
+                invalidate()
+                return true
+            }
+        }
         // Touching the canvas puts away a panel (not the adjustments: they preview on it).
         if (e.actionMasked == MotionEvent.ACTION_DOWN && ui.panel != null && ui.panel != "adjust") ui.panel = null
         // A second finger down while one finger was working a tool: it was the start of a pinch.
-        if (penActive && penByFinger && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+        if (penActive && penByFinger && !isPen(e, i) && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             cancelStroke()
             grab = -1
             penActive = false
@@ -794,8 +821,19 @@ class PaintView(context: Context, private val ui: PaintUi) : View(context) {
             return true
         }
         // The pen paints; with "paint with a finger" on, so does one finger alone.
-        if (isPen(e, i) || penActive) {
-            penEvent(e)
+        if (isPen(e, i) && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)) {
+            resetTouchStream()
+            toolPointer = e.getPointerId(i)
+            penEvent(e, i, MotionEvent.ACTION_DOWN)
+            return true
+        }
+        if (penActive) {
+            val index = e.findPointerIndex(toolPointer)
+            if (index >= 0 && action == MotionEvent.ACTION_MOVE) penEvent(e, index, action)
+            if (index == i && (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP)) {
+                penEvent(e, index, MotionEvent.ACTION_UP)
+                toolPointer = -1
+            }
             return true
         }
         // The pen works the tools and fingers move the canvas, whatever the tool, as in the notebooks;
@@ -804,19 +842,19 @@ class PaintView(context: Context, private val ui: PaintUi) : View(context) {
         val fingerWorks = ui.fingerPaint || ui.picking != null
         if (fingerWorks && fingers.isEmpty() && e.pointerCount == 1 && e.actionMasked == MotionEvent.ACTION_DOWN &&
             SystemClock.uptimeMillis() - penUsed > 400 && ui.editingGuide == null) {
-            penEvent(e)
+            toolPointer = e.getPointerId(i)
+            penEvent(e, i, action)
             return true
         }
         fingerEvent(e)
         return true
     }
 
-    private fun penEvent(e: MotionEvent) {
-        val i = 0
+    private fun penEvent(e: MotionEvent, i: Int, action: Int) {
         // Only a real pen holds fingers off for a moment after it (a resting hand); a finger painting does not.
         if (isPen(e, i)) penUsed = SystemClock.uptimeMillis()
         val c = toCanvas(e.getX(i).toDouble(), e.getY(i).toDouble())
-        when (e.actionMasked) {
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 penActive = true
                 penByFinger = !isPen(e, i)
@@ -1540,7 +1578,7 @@ class PaintView(context: Context, private val ui: PaintUi) : View(context) {
                 if (tapTravel > 10 * dp) main.removeCallbacks(pickCheck)
                 if (fingers.isNotEmpty() && (tapTravel > 6 * dp || fingers.size > 1)) gesture()
             }
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val id = e.getPointerId(e.actionIndex)
                 val was = fingers.remove(id)
                 main.removeCallbacks(pickCheck)
@@ -1553,7 +1591,7 @@ class PaintView(context: Context, private val ui: PaintUi) : View(context) {
                 }
                 if (fingers.isEmpty()) {
                     // Taps of two, three, four fingers.
-                    if (e.actionMasked != MotionEvent.ACTION_CANCEL && was != null && now - tapStart < 320 && tapTravel < 14 * dp) {
+                    if (was != null && now - tapStart < 320 && tapTravel < 14 * dp) {
                         when (tapMax) {
                             2 -> if (lifted != null) cancelTransform() else if (doc.canUndo) { doc.undo(); ui.app.show(tr("撤销")) }
                             3 -> if (doc.canRedo) { doc.redo(); ui.app.show(tr("重做")) }
